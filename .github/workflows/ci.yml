@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The test stage contains Chromium, LibreOffice and poppler, so the whole
       # suite (including real PDF rendering) runs exactly as it does for developers.
       # It fails if coverage drops below the gate configured in pyproject.toml.
@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Smoke test (non-root, read-only rootfs, no capabilities, real PDF output)
         run: scripts/docker-smoke.sh
 
@@ -38,7 +38,7 @@ jobs:
     name: Slack manifest consistency
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
       - name: YAML and JSON manifests must be identical
         run: |
@@ -55,7 +55,7 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Look for Slack tokens and private keys
