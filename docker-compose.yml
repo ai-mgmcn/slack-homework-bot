@@ -1,0 +1,59 @@
+# Start:   docker compose up -d --build        (needs a .env file: copy .env.example and fill in the two tokens)
+# Stop:    docker compose down                 (the data stays: it lives in ./data on the host)
+# Update:  rsync the new code, then run `docker compose up -d --build` again
+#
+# DATA: everything the bot stores (SQLite database + uploaded files + caches) is in the host folder ./data
+# (change it with HW_DATA_HOST_DIR in .env). It survives `down`, rebuilds and image updates. Back it up by
+# copying that folder. Only deleting the folder removes the data.
+services:
+  # One-shot helper: makes ./data writable for the unprivileged user the bot runs as, then exits.
+  data-init:
+    image: hwbot:latest
+    user: "0:0"
+    # Fix ownership on Linux hosts. Docker Desktop (macOS/Windows) maps file
+    # ownership itself and refuses chown, so a failure here must not be fatal;
+    # the app's own "data dir writable" check still catches a real problem.
+    entrypoint:
+      - sh
+      - -c
+      - 'chown -R 10001:10001 /data 2>/dev/null || echo "chown skipped (host maps ownership)"'
+    volumes:
+      - ${HW_DATA_HOST_DIR:-./data}:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:            # just enough to change ownership of the data folder
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  hwbot:
+    build:
+      context: .
+      target: runtime
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.13-slim}
+    image: hwbot:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ${HW_DATA_HOST_DIR:-./data}:/data
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+    # Hardening: no privileges, read-only root filesystem, only /data and a small tmpfs are writable.
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Resource limits so one huge document cannot starve the host.
+    mem_limit: 2g
+    shm_size: 256m
+    pids_limit: 512
+    cpus: 2

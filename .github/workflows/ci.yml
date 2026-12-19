@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Docker test stage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # The test stage contains Chromium, LibreOffice and poppler, so the whole
+      # suite (including real PDF rendering) runs exactly as it does for developers.
+      # It fails if coverage drops below the gate configured in pyproject.toml.
+      - name: Build and run the test stage
+        run: docker build --target test -t hwbot:test .
+
+  image:
+    name: Runtime image smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test (non-root, read-only rootfs, no capabilities, real PDF output)
+        run: scripts/docker-smoke.sh
+
+  manifest:
+    name: Slack manifest consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: YAML and JSON manifests must be identical
+        run: |
+          uv run --no-project --with pyyaml python - <<'PY'
+          import json, sys, yaml
+          y = yaml.safe_load(open("slack-app-manifest.yaml"))
+          j = json.load(open("slack-app-manifest.json"))
+          if y != j:
+              sys.exit("slack-app-manifest.yaml and .json differ")
+          print("manifests match")
+          PY
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Look for Slack tokens and private keys
+        run: |
+          # Tokens in the tests are deliberately short placeholders (e.g. xoxb-1), which real ones never are.
+          if git grep -nIE 'xox[abprs]-[0-9A-Za-z-]{20,}|xapp-[0-9A-Za-z-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' -- . ':!uv.lock'; then
+            echo "::error::Possible secret committed"; exit 1
+          fi
+          echo "no secrets found"

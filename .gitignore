@@ -1,0 +1,32 @@
+# Secrets and local configuration - never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Runtime data (database, uploaded files)
+data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+
+# Test / coverage output
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Generated demo files
+demo-output/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
