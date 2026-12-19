@@ -35,4 +35,4 @@ def build_service(cfg: Config) -> tuple[Service, BlobStore]:
 
 def build_handlers(cfg: Config, client: Any) -> Handlers:
     service, blobs = build_service(cfg)
-    return Handlers(service, SlackFileFetcher(client, cfg.slack_bot_token, blobs, cfg.max_upload_bytes))
+    return Handlers(service, SlackFileFetcher(client, cfg.slack_bot_token, blobs, cfg.max_upload_bytes), cfg.admin_users)

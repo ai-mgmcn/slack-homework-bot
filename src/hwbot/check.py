@@ -5,7 +5,7 @@ from __future__ import annotations
 import tempfile
 from typing import Callable
 
-from .config import Config
+from .config import NO_ADMINS_WARNING, Config
 
 
 def run_check(cfg: Config, out: Callable[[str], None] = print) -> int:
@@ -18,6 +18,10 @@ def run_check(cfg: Config, out: Callable[[str], None] = print) -> int:
         else:
             out(f"MISSING {label}")
             problems += 1
+    if cfg.admin_users:
+        out(f"ok      administrators: {len(cfg.admin_users)} configured (HW_ADMIN_USERS)")
+    else:  # only a warning: grandfathered channels keep working, but new ones cannot be enabled
+        out(f"WARNING {NO_ADMINS_WARNING}")
     try:
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=cfg.data_dir):

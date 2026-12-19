@@ -73,12 +73,43 @@ placeholders. CI scans for Slack tokens and private keys.
 - Automatic, verified, rotated database backups; `--verify` checks the database and every stored file against its
   checksum. See [deployment.md](deployment.md#backups-and-recovery).
 
+## Admin gate (who the bot answers to)
+
+Slack cannot stop people from inviting a bot, so the bot restricts itself: in a channel where an administrator has
+not run `/hw enable`, it ignores uploads (no prompt, no reply, no file download, nothing stored), answers every
+`/hw` command with a private "not enabled" note, and refuses the buttons and forms of an old prompt. The switch is
+one indexed read of the `channels` table, checked once per entry point (command, message, each interaction), before
+anything else happens.
+
+- Administrators are the Slack member IDs in `HW_ADMIN_USERS`; the check compares the ID Slack puts in the signed
+  request, so it cannot be forged from inside a channel. A non-administrator gets "Only an administrator can do
+  that." and nothing changes; the answer does not describe the command.
+- **Fail closed:** with no administrator configured, nobody can enable a new channel. Only channels that were already
+  in use when the switch was introduced (grandfathered by the database upgrade) keep working.
+- Disabling a channel only turns the switch off. All data stays and is restored by `/hw enable`.
+- The `/hw enable` and `/hw disable` commands are not shown in `/hw help` or in the student documentation, and a
+  student in a disabled channel is only told to ask an administrator.
+- A person who is removed from `HW_ADMIN_USERS` loses the right at the next restart; channels they enabled stay on.
+
+## Channel isolation
+
+Each channel has its own documents, versions, comments, comment numbers and history. Every table stores the
+channel, and every read and write is filtered by it, so a command typed in one channel cannot show or change
+anything recorded in another one, even when both use the same document name. This is covered by a dedicated
+test-suite (including a long randomized run over several channels). `hwbot --verify` reports any row whose
+channel differs from its document's. The files themselves are content-addressed and shared on disk (the same
+bytes are stored once), but a file is only reachable through a version row of the channel that submitted it.
+
+An upgrade of the database layout never touches the data without a safety net: a copy of the old database is
+written to `data/backups/pre-migration-v<N>-<time>.sqlite3` first, and the upgrade is a single transaction, so it
+either completes or leaves the database exactly as it was (the bot then refuses to start and logs why).
+
 ## Known limits
 
 Data is not encrypted at rest. Comparison results are visible to the whole channel. Anyone in the channel can add
 a version to any document (by design for a small group); change `service.submit` if you need ownership rules.
 
-Designed for one channel with a handful of people. Edge cases that were deliberately left alone because they
-cannot happen in that setting: more than 100 documents of one type in a channel (the drop-down shows the newest
-100; `hw submit <filename>` still works), the same Slack file shared into a second channel (no reply), and two
-people creating the same new document name in the same instant (the second file becomes the next version).
+Designed for a few channels with a handful of people each. Edge cases that were deliberately left alone because
+they cannot happen in that setting: more than 100 documents of one type in a channel (the drop-down shows the
+newest 100; `hw submit <filename>` still works), and two people creating the same new document name in the same
+instant (the second file becomes the next version).

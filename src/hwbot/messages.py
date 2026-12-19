@@ -92,11 +92,11 @@ def _kind(doc: Document) -> str:
 def help_text() -> Rich:
     rows = [
         ["Upload a file", "Submit a new version. In the thread pick the document (same name = next version) or New document…", "just attach a .docx / .pptx"],
-        ["/hw list [name]", "All documents, or every version of one", "/hw list essay"],
+        ["/hw list [filename]", "All documents, or every version of one", "/hw list essay"],
         ["/hw compare <filename> [v1 v2]", "PDF of what changed (default: the latest two versions)", "/hw compare essay v1 v3"],
         ["/hw comment <filename> <text>", "Add comments to the latest version. Separate several with $ (a comment may have several lines)", "/hw comment essay Add a thesis $ Cite a source in paragraph 2"],
-        ["/hw todo [name]", "Comments still open (one document, or every document)", "/hw todo essay"],
-        ["/hw resolved [name]", "Comments already resolved: who resolved them, in which version, note (one document, or every document)", "/hw resolved essay"],
+        ["/hw todo [filename]", "Comments still open (one document, or every document)", "/hw todo essay"],
+        ["/hw resolved [filename]", "Comments already resolved: who resolved them, in which version, note (one document, or every document)", "/hw resolved essay"],
         ["/hw resolve <filename> <#> [note]", "Resolve comment number <#> (the number after # in /hw todo). Anyone can", "/hw resolve essay 2 fixed in v3"],
         ["/hw reopen <filename> <#> [note]", "Reopen a resolved comment", "/hw reopen essay 2 still wrong"],
     ]
@@ -104,6 +104,33 @@ def help_text() -> Rich:
         ["📚 *Homework bot*"], ["Command", "What it does", "Example"], rows,
         foot="&lt;filename&gt; = your file name without .docx/.pptx, as shown in /hw list  ·  &lt;#&gt; = comment number, the 2 in #2 (find it with /hw todo)  ·  .docx .doc .pptx .ppt",
     )
+
+
+# -- switching the bot on and off in a channel (administrators only; students never see these commands) -------
+def not_enabled(is_admin: bool) -> str:
+    """The private answer to any command in a channel where the bot is off. Only an administrator is told the command."""
+    text = "🔒 This bot is not enabled in this channel. Please ask an administrator to turn it on."
+    return text + " Run /hw enable to turn it on." if is_admin else text
+
+
+def not_admin() -> str:
+    return "Only an administrator can do that."
+
+
+def channel_enabled(user_id: str) -> str:
+    return f"✅ Bot enabled in this channel by {mention(user_id)}. Upload a Word or PowerPoint file to start, or send /hw help."
+
+
+def channel_disabled(user_id: str) -> str:
+    return f"🔒 Bot disabled in this channel by {mention(user_id)}. Nothing is deleted; an administrator can turn it back on."
+
+
+def already_enabled() -> str:
+    return "The bot is already enabled in this channel."
+
+
+def already_disabled() -> str:
+    return "The bot is already disabled in this channel."
 
 
 def submit_instructions(name: str) -> str:

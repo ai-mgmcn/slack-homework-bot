@@ -418,8 +418,8 @@ class TestRedeliveryMemory:
     def test_the_seen_file_memory_is_bounded(self, env):
         inter = env.h.interactions
         for i in range(2100):
-            assert inter._first_time(f"F{i}") is True
-        assert len(inter._seen) == 2000 and inter._first_time("F2099") is False and inter._first_time("F0") is True
+            assert inter._first_time("C1", f"F{i}") is True
+        assert len(inter._seen) == 2000 and inter._first_time("C1", "F2099") is False and inter._first_time("C1", "F0") is True
 
 
 def test_modal_without_a_user_id_is_reported_as_stale(seeded):
@@ -434,24 +434,24 @@ class TestDoubleSubmitGuard:
 
     def test_claim_is_exclusive_per_file_and_released_afterwards(self, seeded):
         inter = seeded.h.interactions
-        with inter.claim("F2") as first:
-            with inter.claim("F2") as second, inter.claim("F9") as other:
+        with inter.claim("C1", "F2") as first:
+            with inter.claim("C1", "F2") as second, inter.claim("C1", "F9") as other:
                 assert first is True and second is False and other is True
-        with inter.claim("F2") as again:
+        with inter.claim("C1", "F2") as again:
             assert again is True
 
     def test_claim_is_released_after_an_exception(self, seeded):
         inter = seeded.h.interactions
         with pytest.raises(RuntimeError):
-            with inter.claim("F2"):
+            with inter.claim("C1", "F2"):
                 raise RuntimeError("boom")
-        with inter.claim("F2") as again:
+        with inter.claim("C1", "F2") as again:
             assert again is True
 
     def test_second_click_while_the_first_is_running_does_nothing(self, seeded):
         inter = seeded.h.interactions
         ref = ix.Ref("F2", "U2", "essay")
-        with inter.claim("F2"):
+        with inter.claim("C1", "F2"):
             inter._finish_submit(seeded.slack, "C1", "50.5", ref, "essay")
         assert seeded.slack.named("chat_update") == [] and seeded.service.doc_detail("C1", "essay").versions[-1].version == 1
 

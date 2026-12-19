@@ -7,6 +7,8 @@
 A Slack bot for a small class or study group. Students upload Word or PowerPoint files to a channel and the
 bot does the bookkeeping:
 
+- **Channels are isolated** — each channel has its own documents, versions and comments; nothing is shared
+  between channels, even when two channels use the same file name.
 - **Versions** — every upload becomes `v1`, `v2`, … of a named document; the number is picked automatically.
 - **Diffs** — `/hw compare` posts a GitHub-style red/green comparison of two versions as a **PDF**.
 - **Review comments** — `/hw comment` adds a numbered comment (`#1`, `#2`, …). Comments that are still open
@@ -83,7 +85,7 @@ tables. More detail, rules and the PDF report: [docs/usage.md](docs/usage.md).
 | | |
 |---|---|
 | [docs/usage.md](docs/usage.md) | Everyday use: submitting, comments, the comparison report, rules |
-| [docs/deployment.md](docs/deployment.md) | Slack app setup, Docker, data and backups, upgrading, configuration |
+| [docs/deployment.md](docs/deployment.md) | Slack app setup, Docker, administrators, data and backups, upgrading, configuration |
 | [docs/architecture.md](docs/architecture.md) | How the code is organised and how a request flows through it |
 | [docs/security.md](docs/security.md) | Robustness and security design, and how it is tested |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptoms and fixes |

@@ -1,5 +1,11 @@
 # Using the bot
 
+## Channels are separate
+
+Every channel has its own documents, version numbers, comments and comment numbers. A command only sees the
+channel it is typed in: `/hw list` in channel A never shows channel B's files, and the same file name can be used
+independently in both channels.
+
 ## Submitting a file
 
 Slack slash commands cannot carry files, so a submission starts with an **upload** in the channel. No text is

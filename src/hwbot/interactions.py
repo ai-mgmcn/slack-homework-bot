@@ -42,6 +42,7 @@ MAX_PROMPTS_PER_MESSAGE = 5
 MAX_OPTIONS = 100  # Slack's limit for a static select
 _ID_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
 _STALE = "This prompt is no longer valid. Please upload the file again."
+_DISABLED = "🔒 The bot is not enabled in this channel, so this prompt no longer works."
 
 
 @dataclass(frozen=True)
@@ -142,9 +143,9 @@ class Interactions:
     def __init__(self, service: Service, fetcher: SlackFileFetcher) -> None:
         self.service = service
         self.fetcher = fetcher
-        self._seen: OrderedDict[str, None] = OrderedDict()
+        self._seen: OrderedDict[tuple[str, str], None] = OrderedDict()  # (channel, file)
         self._lock = Lock()
-        self._inflight: set[str] = set()
+        self._inflight: set[tuple[str, str]] = set()  # (channel, file)
 
     # -- shared pieces ---------------------------------------------------------------
     def submit_file(self, channel: str, user: str, name: str, file_id: str) -> SubmitResult:
@@ -156,33 +157,34 @@ class Interactions:
             fetched.staged.discard()
 
     @contextmanager
-    def claim(self, file_id: str) -> Iterator[bool]:
-        """Yield ``True`` if nobody else is submitting ``file_id`` right now (a double click, a redelivered event).
+    def claim(self, channel: str, file_id: str) -> Iterator[bool]:
+        """Yield ``True`` if nobody else is submitting ``file_id`` in ``channel`` right now (a double click, a redelivered event).
 
         Without this, the second of two simultaneous submissions fails with "duplicate file" and would
         overwrite the first one's success message.
         """
         with self._lock:
-            mine = file_id not in self._inflight
+            key = (channel, file_id)
+            mine = key not in self._inflight
             if mine:
-                self._inflight.add(file_id)
+                self._inflight.add(key)
         try:
             yield mine
         finally:
             if mine:
                 with self._lock:
-                    self._inflight.discard(file_id)
+                    self._inflight.discard(key)
 
-    def _forget(self, file_id: str) -> None:
+    def _forget(self, channel: str, file_id: str) -> None:
         with self._lock:
-            self._seen.pop(file_id, None)
+            self._seen.pop((channel, file_id), None)
 
-    def _first_time(self, file_id: str) -> bool:
-        """False if this file already got a prompt (Slack redelivers events)."""
+    def _first_time(self, channel: str, file_id: str) -> bool:
+        """False if this file already got a prompt in this channel (Slack redelivers events)."""
         with self._lock:
-            if file_id in self._seen:
+            if (channel, file_id) in self._seen:
                 return False
-            self._seen[file_id] = None
+            self._seen[(channel, file_id)] = None
             while len(self._seen) > 2000:
                 self._seen.popitem(last=False)
             return True
@@ -206,6 +208,11 @@ class Interactions:
     def _require_uploader(user: str, ref: Ref) -> None:
         if user != ref.uploader:
             raise UserError(f"Only {messages.mention(ref.uploader)} can choose for this upload.")
+
+    def _require_enabled(self, channel: str) -> None:
+        """Every button / drop-down checks this first: the bot may have been switched off after the prompt was posted."""
+        if not self.service.channel_enabled(channel):
+            raise UserError(_DISABLED)
 
     def _guard(self, client: Any, channel: str, user: str, run: Callable[[], None], context: str) -> None:
         guarded(run, lambda text: client.chat_postEphemeral(channel=channel, user=user, text=text), context)
@@ -233,7 +240,7 @@ class Interactions:
             if filename is None:
                 filename = self._filename(file_id)
             kind = file_kind(filename)
-            if kind is None or self.service.is_known_slack_file(file_id) or not self._first_time(file_id):
+            if kind is None or self.service.is_known_slack_file(channel, file_id) or not self._first_time(channel, file_id):
                 continue
             ref = Ref(file_id, user)
             docs = self.service.documents_of_kind(channel, kind)
@@ -243,7 +250,7 @@ class Interactions:
                     blocks=picker_blocks(filename, ref, docs),
                 )
             except Exception:
-                self._forget(file_id)  # not posted: a redelivered event must be allowed to try again
+                self._forget(channel, file_id)  # not posted: a redelivered event must be allowed to try again
                 raise
 
     # -- 2. the drop-down ---------------------------------------------------------------
@@ -254,6 +261,7 @@ class Interactions:
         user, channel, ts = ctx
 
         def run() -> None:
+            self._require_enabled(channel)
             action = body["actions"][0]
             parts = str(action.get("block_id", "")).split("|")
             if len(parts) != 3 or parts[0] != "pick":
@@ -277,11 +285,12 @@ class Interactions:
         user, channel, ts = ctx
 
         def run() -> None:
+            self._require_enabled(channel)
             ref = unpack(body["actions"][0].get("value"))
             self._require_uploader(user, ref)
             if ref.doc is None:
                 raise UserError(_STALE)
-            if self.service.is_known_slack_file(ref.file_id):
+            if self.service.is_known_slack_file(channel, ref.file_id):
                 self._update(client, channel, ts, "This file was already submitted.")
                 return
             self._finish_submit(client, channel, ts, ref, ref.doc)
@@ -289,10 +298,10 @@ class Interactions:
         self._guard(client, channel, user, run, f"confirm user={user}")
 
     def _finish_submit(self, client: Any, channel: str, ts: str, ref: Ref, name: str) -> None:
-        with self.claim(ref.file_id) as mine:
+        with self.claim(channel, ref.file_id) as mine:
             if not mine:
                 return  # a double click: the first one is already submitting and will show the result
-            if self.service.is_known_slack_file(ref.file_id):
+            if self.service.is_known_slack_file(channel, ref.file_id):
                 self._update(client, channel, ts, "This file was already submitted.")
                 return
             self._update(client, channel, ts, f"⏳ Submitting to {name}…")  # also removes the buttons
@@ -310,6 +319,7 @@ class Interactions:
         user, channel, ts = ctx
 
         def run() -> None:
+            self._require_enabled(channel)
             ref = unpack(body["actions"][0].get("value"))
             self._require_uploader(user, ref)
             self._show_picker(client, channel, ts, Ref(ref.file_id, ref.uploader))
@@ -323,6 +333,7 @@ class Interactions:
         user, channel, ts = ctx
 
         def run() -> None:
+            self._require_enabled(channel)
             ref = unpack(body["actions"][0].get("value"))
             self._require_uploader(user, ref)
             self._update(client, channel, ts, f"{messages.mention(user)} marked this file as not a submission.")
@@ -337,6 +348,7 @@ class Interactions:
         user, channel, ts = ctx
 
         def run() -> None:
+            self._require_enabled(channel)
             ref = unpack(body["actions"][0].get("value"))
             self._require_uploader(user, ref)
             meta = {"c": channel, "t": ts, "f": ref.file_id, "u": ref.uploader}
@@ -366,6 +378,8 @@ class Interactions:
         self._guard(client, channel, user, lambda: self._finish_submit(client, channel, ts, ref, name), f"new-doc-submit user={user}")
 
     def _name_problem(self, channel: str, user: str, ref: Ref, raw: str) -> str | None:
+        if not self.service.channel_enabled(channel):
+            return _DISABLED
         if user != ref.uploader:
             return "Only the uploader can create this document."
         try:

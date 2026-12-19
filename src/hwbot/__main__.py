@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from .config import ConfigError, load_config
+from .config import NO_ADMINS_WARNING, ConfigError, load_config
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     for label, binary in (("Chrome", cfg.chrome_bin), ("LibreOffice", cfg.soffice_bin), ("pdftoppm", cfg.pdftoppm_bin)):
         if not binary:
             logging.warning("%s not found: related features will report an error to users", label)
+    if not cfg.admin_users:
+        logging.warning(NO_ADMINS_WARNING)
     app = build_app(cfg)
     worker = _start_backups(cfg)
     try:

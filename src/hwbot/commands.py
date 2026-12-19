@@ -24,16 +24,18 @@ _ALIASES = {
     "done": "resolve",
     "?": "help",
 }
-ACTIONS = ("help", "submit", "list", "compare", "comment", "todo", "resolved", "resolve", "reopen")
+ACTIONS = ("help", "submit", "list", "compare", "comment", "todo", "resolved", "resolve", "reopen", "enable", "disable")
 
 USAGE = {
     "submit": "`/hw submit <filename>` explains how to upload (the actual submission is an uploaded file whose message says `hw submit <filename>`)",
     "list": "`/hw list` shows all documents; `/hw list <filename>` shows every version of one document",
     "compare": "`/hw compare <filename> [v1 v2]` compares two versions (the latest two if the versions are omitted)",
     "comment": "`/hw comment <filename> <text>` adds a comment to the latest version (separate several comments with `$`)",
-    "todo": "`/hw todo [name]` shows the comments that are still open (for one document, or for every document in the channel)",
-    "resolved": "`/hw resolved [name]` shows the comments that are already resolved (for one document, or for every document in the channel)",
+    "todo": "`/hw todo [filename]` shows the comments that are still open (for one document, or for every document in the channel)",
+    "resolved": "`/hw resolved [filename]` shows the comments that are already resolved (for one document, or for every document in the channel)",
     "resolve": "`/hw resolve <filename> <number> [note]` marks a comment as resolved (find the number with `/hw todo <filename>`)",
+    "enable": "`/hw enable` takes no arguments",
+    "disable": "`/hw disable` takes no arguments",
     "reopen": "`/hw reopen <filename> <number> [note]` reopens a resolved comment (find the number with `/hw resolved <filename>`)",
 }
 
@@ -53,6 +55,10 @@ def _usage(action: str) -> UsageError:
     return UsageError(f"Usage: {USAGE[action]}")
 
 
+def usage_error(action: str) -> UsageError:
+    return _usage(action)
+
+
 def parse_command(raw: str) -> Command:
     """Parse the text after ``/hw``. Raises :class:`UsageError` with a helpful message."""
     # Only the command word is normalised; document names/versions normalise themselves and the free
@@ -69,6 +75,9 @@ def parse_command(raw: str) -> Command:
 
     if action == "help":
         return Command("help")
+    if action in ("enable", "disable"):
+        # Never rejected here: who may run it is decided first, so a non-admin learns nothing about these commands.
+        return Command(action, text=rest.strip())
     if action == "list":
         if not rest.strip():
             return Command("list")

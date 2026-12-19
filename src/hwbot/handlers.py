@@ -11,12 +11,13 @@ and neither ever propagates to the Slack library, so one bad request cannot take
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable
 
 from slack_sdk.errors import SlackApiError
 
 from . import messages
-from .commands import Command, parse_command, parse_submit_message
+from .commands import Command, parse_command, parse_submit_message, usage_error
 from .guard import guarded
 from .rich import Rich, call_with_blocks, respond_with
 from .interactions import Interactions
@@ -25,11 +26,13 @@ from .service import Service
 from .slack_files import SlackFileFetcher
 
 Respond = Callable[..., Any]
+log = logging.getLogger("hwbot.handlers")
 
 
 class Handlers:
-    def __init__(self, service: Service, fetcher: SlackFileFetcher) -> None:
+    def __init__(self, service: Service, fetcher: SlackFileFetcher, admin_users: frozenset[str] = frozenset()) -> None:
         self.service = service
+        self.admin_users = admin_users  # Slack member IDs allowed to switch the bot on/off in a channel
         self.fetcher = fetcher
         self.interactions = Interactions(service, fetcher)
 
@@ -60,6 +63,14 @@ class Handlers:
                 respond_with(respond, part, "in_channel")
 
         action = cmd.action
+        if action in ("enable", "disable"):
+            self._switch(cmd, channel, user, eph, pub)
+            return
+        if not svc.channel_enabled(channel):  # the one gate for every other command, help included
+            if not self.admin_users:
+                log.warning("a command was refused in channel %s: it is not enabled and HW_ADMIN_USERS is empty", channel)
+            eph(messages.not_enabled(user in self.admin_users))
+            return
         if action == "help":
             eph(messages.help_text())
         elif action == "submit":
@@ -94,6 +105,25 @@ class Handlers:
             result = svc.compare(channel, cmd.doc or "", cmd.version_a, cmd.version_b)
             self._upload(client, channel, result, user)
 
+    def _switch(self, cmd: Command, channel: str, user: str, eph: Callable[[Any], None], pub: Callable[[Any], None]) -> None:
+        """``/hw enable`` and ``/hw disable``: administrators only, and a non-admin is told nothing about them."""
+        if user not in self.admin_users:
+            eph(messages.not_admin())
+            return
+        if cmd.text:
+            raise usage_error(cmd.action)
+        if cmd.action == "enable":
+            if self.service.enable_channel(channel, user):
+                log.info("channel %s enabled by %s", channel, user)
+                pub(messages.channel_enabled(user))
+            else:
+                eph(messages.already_enabled())
+        elif self.service.disable_channel(channel):
+            log.info("channel %s disabled by %s", channel, user)
+            pub(messages.channel_disabled(user))
+        else:
+            eph(messages.already_disabled())
+
     @staticmethod
     def _upload(client: Any, channel: str, result: Any, user: str) -> None:
         try:
@@ -122,6 +152,8 @@ class Handlers:
             client.chat_postEphemeral(channel=channel, user=user, text=text)
 
         def run() -> None:
+            if not self.service.channel_enabled(channel):
+                return  # the bot is off here: no picker, no reply, no download, nothing stored
             name = parse_submit_message(str(event.get("text") or ""))
             if name is None:
                 # No "hw submit <filename>": offer the picker for any Word/PowerPoint file in the message
@@ -135,8 +167,8 @@ class Handlers:
             file_id = files[0].get("id") if isinstance(files[0], dict) else None
             if not isinstance(file_id, str) or not file_id:
                 raise UserError("Could not identify the uploaded file. Please upload it again.")
-            with self.interactions.claim(file_id) as mine:
-                if not mine or self.service.is_known_slack_file(file_id):
+            with self.interactions.claim(channel, file_id) as mine:
+                if not mine or self.service.is_known_slack_file(channel, file_id):
                     return  # Slack redelivered the event; already handled (or being handled right now)
                 result = self.interactions.submit_file(channel, user, name, file_id)
                 call_with_blocks(client.chat_postMessage, messages.submit_ok(result), channel=channel, thread_ts=ts)

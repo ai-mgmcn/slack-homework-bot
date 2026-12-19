@@ -326,7 +326,7 @@ class TestResolvedCommand:
             parse_command(bad)
 
     def test_usage_text(self):
-        with pytest.raises(UsageError, match="resolved \\[name\\]"):
+        with pytest.raises(UsageError, match="resolved \\[filename\\]"):
             parse_command("resolved a b")
 
 

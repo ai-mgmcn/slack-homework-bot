@@ -122,7 +122,7 @@ class TestSubmit:
 
     def test_duplicate_slack_file_id_is_a_clean_conflict(self, service, v1, v2):
         submit_file(service, v1, file_id="F1")
-        assert service.is_known_slack_file("F1") and not service.is_known_slack_file("F2")
+        assert service.is_known_slack_file("C1", "F1") and not service.is_known_slack_file("C1", "F2")
         with pytest.raises(ConflictError, match="already been submitted"):
             submit_file(service, v2, file_id="F1")
         assert len(service.doc_detail("C1", "essay").versions) == 1
@@ -446,7 +446,7 @@ def test_database_integrity(db):
     with pytest.raises(sqlite3.IntegrityError):
         with db.transaction() as conn:
             conn.execute("INSERT INTO versions(doc_id, version, sha256, ext, size, original_filename, submitted_by,"
-                         " submitted_at) VALUES (999, 1, 'x', 'docx', 1, 'f', 'U', 1)")
+                         " submitted_at, channel_id) VALUES (999, 1, 'x', 'docx', 1, 'f', 'U', 1, 'C1')")
 
 
 class TestCaps:

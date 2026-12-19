@@ -116,19 +116,55 @@ class Service:
         return dbm.to_document(row)
 
     @staticmethod
-    def _versions(conn, doc_id: int) -> list[Version]:
-        rows = conn.execute("SELECT * FROM versions WHERE doc_id=? ORDER BY version", (doc_id,)).fetchall()
+    def _versions(conn, doc: Document) -> list[Version]:
+        rows = conn.execute(
+            "SELECT * FROM versions WHERE channel_id=? AND doc_id=? ORDER BY version", (doc.channel_id, doc.id)
+        ).fetchall()
         return [dbm.to_version(r) for r in rows]
 
     @staticmethod
-    def _comments(conn, doc_id: int) -> list[Comment]:
-        rows = conn.execute("SELECT * FROM comments WHERE doc_id=? ORDER BY idx", (doc_id,)).fetchall()
+    def _events(conn, doc: Document) -> dict[int, list[Event]]:
+        """The history of every comment of ``doc``, keyed by comment number."""
+        events: dict[int, list[Event]] = {}
+        for row in conn.execute("SELECT * FROM events WHERE channel_id=? AND doc_id=? ORDER BY id", (doc.channel_id, doc.id)):
+            ev = dbm.to_event(row)
+            events.setdefault(ev.comment_idx, []).append(ev)
+        return events
+
+    @staticmethod
+    def _comments(conn, doc: Document) -> list[Comment]:
+        rows = conn.execute(
+            "SELECT * FROM comments WHERE channel_id=? AND doc_id=? ORDER BY idx", (doc.channel_id, doc.id)
+        ).fetchall()
         return [dbm.to_comment(r) for r in rows]
 
-    # -- submit -----------------------------------------------------------------------
-    def is_known_slack_file(self, slack_file_id: str) -> bool:
+    # -- which channels the bot is switched on in --------------------------------------------
+    def channel_enabled(self, channel_id: str) -> bool:
+        """One primary-key read. Checked before anything else happens in a channel."""
         with self.db.connect() as conn:
-            return conn.execute("SELECT 1 FROM versions WHERE slack_file_id=?", (slack_file_id,)).fetchone() is not None
+            return conn.execute("SELECT 1 FROM channels WHERE channel_id=?", (channel_id,)).fetchone() is not None
+
+    def enable_channel(self, channel_id: str, user_id: str) -> bool:
+        """Switch the bot on here. ``False`` if it already was (nothing changes then)."""
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO channels (channel_id, enabled_by, enabled_at) VALUES (?, ?, ?)",
+                (channel_id, user_id, self._now()),
+            )
+            return cur.rowcount == 1
+
+    def disable_channel(self, channel_id: str) -> bool:
+        """Switch the bot off here. Only the switch goes: documents, versions and comments stay. ``False`` if it was off."""
+        with self.db.transaction() as conn:
+            return conn.execute("DELETE FROM channels WHERE channel_id=?", (channel_id,)).rowcount == 1
+
+    # -- submit -----------------------------------------------------------------------
+    def is_known_slack_file(self, channel_id: str, slack_file_id: str) -> bool:
+        """Was this Slack file already submitted in this channel? (The same file shared elsewhere does not count.)"""
+        with self.db.connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM versions WHERE channel_id=? AND slack_file_id=?", (channel_id, slack_file_id)
+            ).fetchone() is not None
 
     def submit(
         self, channel_id: str, user_id: str, raw_name: str, staged: StagedBlob, filename: str,
@@ -153,7 +189,7 @@ class Service:
                     if doc.kind != extracted.kind:
                         label = "Word" if doc.kind == "word" else "PPT"
                         raise ConflictError(f"`{doc.name}` was submitted as {label}; a different type of file cannot be submitted to it.")
-                versions = self._versions(conn, doc.id)
+                versions = self._versions(conn, doc)
                 latest = versions[-1] if versions else None
                 if latest is not None and latest.sha256 == staged.sha256:
                     raise ConflictError(f"This file is identical to v{latest.version}, so no new version was created.")
@@ -164,12 +200,13 @@ class Service:
                 self.blobs.write_extracted(staged.sha256, extracted.to_json())
                 cur = conn.execute(
                     "INSERT INTO versions(doc_id, version, sha256, ext, size, original_filename, submitted_by, submitted_at,"
-                    " slack_file_id) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (doc.id, number, staged.sha256, ext, staged.size, safe_filename(filename), user_id, self._now(), slack_file_id),
+                    " slack_file_id, channel_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (doc.id, number, staged.sha256, ext, staged.size, safe_filename(filename), user_id, self._now(),
+                     slack_file_id, channel_id),
                 )
                 version = Version(cur.lastrowid, doc.id, number, staged.sha256, ext, staged.size, safe_filename(filename),
-                                  user_id, self._now(), slack_file_id)
-                open_comments = [c for c in self._comments(conn, doc.id) if c.is_open]
+                                  user_id, self._now(), slack_file_id, channel_id)
+                open_comments = [c for c in self._comments(conn, doc) if c.is_open]
         except sqlite3.IntegrityError as exc:  # same Slack file delivered twice, or a racing duplicate
             raise ConflictError("This file has already been submitted.") from exc
         return SubmitResult(doc, version, is_new, open_comments)
@@ -204,9 +241,10 @@ class Service:
                 "SELECT * FROM documents WHERE channel_id=? ORDER BY name_key", (channel_id,))]
             out = []
             for doc in docs:
-                latest = self._versions(conn, doc.id)[-1]
+                latest = self._versions(conn, doc)[-1]
                 n_open = conn.execute(
-                    "SELECT COUNT(*) FROM comments WHERE doc_id=? AND resolved_in_version IS NULL", (doc.id,)
+                    "SELECT COUNT(*) FROM comments WHERE channel_id=? AND doc_id=? AND resolved_in_version IS NULL",
+                    (channel_id, doc.id),
                 ).fetchone()[0]
                 out.append(DocSummary(doc, latest, n_open))
             return out
@@ -214,16 +252,12 @@ class Service:
     def doc_detail(self, channel_id: str, name: str) -> DocDetail:
         with self.db.connect() as conn:
             doc = self._find_doc(conn, channel_id, name)
-            return DocDetail(doc, self._versions(conn, doc.id), self._comments(conn, doc.id))
+            return DocDetail(doc, self._versions(conn, doc), self._comments(conn, doc))
 
     def comment_history(self, channel_id: str, name: str) -> tuple[DocDetail, dict[int, list[Event]]]:
         with self.db.connect() as conn:
             doc = self._find_doc(conn, channel_id, name)
-            events: dict[int, list[Event]] = {}
-            for row in conn.execute("SELECT * FROM events WHERE doc_id=? ORDER BY id", (doc.id,)):
-                ev = dbm.to_event(row)
-                events.setdefault(ev.comment_idx, []).append(ev)
-            return DocDetail(doc, self._versions(conn, doc.id), self._comments(conn, doc.id)), events
+            return DocDetail(doc, self._versions(conn, doc), self._comments(conn, doc)), self._events(conn, doc)
 
     def todo(self, channel_id: str, name: str) -> DocDetail:
         """Open comments for ``name`` (the carried-over to-do list)."""
@@ -236,13 +270,9 @@ class Service:
             out = []
             for row in conn.execute("SELECT * FROM documents WHERE channel_id=? ORDER BY name_key", (channel_id,)):
                 doc = dbm.to_document(row)
-                open_comments = [c for c in self._comments(conn, doc.id) if c.is_open]
+                open_comments = [c for c in self._comments(conn, doc) if c.is_open]
                 if open_comments:
-                    events: dict[int, list[Event]] = {}
-                    for ev_row in conn.execute("SELECT * FROM events WHERE doc_id=? ORDER BY id", (doc.id,)):
-                        ev = dbm.to_event(ev_row)
-                        events.setdefault(ev.comment_idx, []).append(ev)
-                    out.append(DocDetail(doc, [], open_comments, events))
+                    out.append(DocDetail(doc, [], open_comments, self._events(conn, doc)))
             return out
 
     def resolved_history(self, channel_id: str, name: str) -> tuple[DocDetail, dict[int, list[Event]]]:
@@ -279,8 +309,10 @@ class Service:
             raise UsageError("The comment text cannot be empty.")
         with self.db.transaction() as conn:
             doc = self._find_doc(conn, channel_id, name)
-            latest = self._versions(conn, doc.id)[-1].version
-            first = conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 FROM comments WHERE doc_id=?", (doc.id,)).fetchone()[0]
+            latest = self._versions(conn, doc)[-1].version
+            first = conn.execute(
+                "SELECT COALESCE(MAX(idx), 0) + 1 FROM comments WHERE channel_id=? AND doc_id=?", (channel_id, doc.id)
+            ).fetchone()[0]
             if first + len(bodies) - 1 > MAX_COMMENTS_PER_DOC:
                 raise ConflictError(f"`{doc.name}` has reached the limit of {MAX_COMMENTS_PER_DOC} comments.")
             now = self._now()
@@ -288,14 +320,16 @@ class Service:
             for offset, body in enumerate(bodies):
                 idx = first + offset
                 cur = conn.execute(
-                    "INSERT INTO comments(doc_id, idx, created_in_version, text, author_id, created_at) VALUES (?,?,?,?,?,?)",
-                    (doc.id, idx, latest, body, user_id, now),
+                    "INSERT INTO comments(doc_id, idx, created_in_version, text, author_id, created_at, channel_id)"
+                    " VALUES (?,?,?,?,?,?,?)",
+                    (doc.id, idx, latest, body, user_id, now, channel_id),
                 )
                 conn.execute(
-                    "INSERT INTO events(doc_id, comment_idx, action, actor_id, version_at, note, at) VALUES (?,?,?,?,?,?,?)",
-                    (doc.id, idx, "create", user_id, latest, "", now),
+                    "INSERT INTO events(doc_id, comment_idx, action, actor_id, version_at, note, at, channel_id)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (doc.id, idx, "create", user_id, latest, "", now, channel_id),
                 )
-                added.append(Comment(cur.lastrowid, doc.id, idx, latest, body, user_id, now, None, None, None))
+                added.append(Comment(cur.lastrowid, doc.id, idx, latest, body, user_id, now, None, None, None, channel_id))
             return doc, added
 
     def resolve(self, channel_id: str, name: str, idx: int, user_id: str, note: str = "") -> tuple[Document, Comment]:
@@ -308,33 +342,36 @@ class Service:
         note = clean_optional(note, MAX_NOTE_CHARS, "note")
         with self.db.transaction() as conn:
             doc = self._find_doc(conn, channel_id, name)
-            row = conn.execute("SELECT * FROM comments WHERE doc_id=? AND idx=?", (doc.id, idx)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM comments WHERE channel_id=? AND doc_id=? AND idx=?", (channel_id, doc.id, idx)
+            ).fetchone()
             if row is None:
                 raise NotFoundError(f"`{doc.name}` has no comment #{idx}.")
             comment = dbm.to_comment(row)
-            latest = self._versions(conn, doc.id)[-1].version
+            latest = self._versions(conn, doc)[-1].version
             now = self._now()
             if resolving:
                 if not comment.is_open:
                     raise ConflictError(f"#{idx} was already resolved in v{comment.resolved_in_version} by <@{comment.resolved_by}>.")
                 conn.execute(
-                    "UPDATE comments SET resolved_in_version=?, resolved_by=?, resolved_at=? WHERE id=?",
-                    (latest, user_id, now, comment.id),
+                    "UPDATE comments SET resolved_in_version=?, resolved_by=?, resolved_at=? WHERE id=? AND channel_id=?",
+                    (latest, user_id, now, comment.id, channel_id),
                 )
                 updated = Comment(comment.id, doc.id, idx, comment.created_in_version, comment.text, comment.author_id,
-                                  comment.created_at, latest, user_id, now)
+                                  comment.created_at, latest, user_id, now, channel_id)
             else:
                 if comment.is_open:
                     raise ConflictError(f"#{idx} is not resolved yet, so there is nothing to reopen.")
                 conn.execute(
-                    "UPDATE comments SET resolved_in_version=NULL, resolved_by=NULL, resolved_at=NULL WHERE id=?",
-                    (comment.id,),
+                    "UPDATE comments SET resolved_in_version=NULL, resolved_by=NULL, resolved_at=NULL WHERE id=? AND channel_id=?",
+                    (comment.id, channel_id),
                 )
                 updated = Comment(comment.id, doc.id, idx, comment.created_in_version, comment.text, comment.author_id,
-                                  comment.created_at, None, None, None)
+                                  comment.created_at, None, None, None, channel_id)
             conn.execute(
-                "INSERT INTO events(doc_id, comment_idx, action, actor_id, version_at, note, at) VALUES (?,?,?,?,?,?,?)",
-                (doc.id, idx, "resolve" if resolving else "reopen", user_id, latest, note, now),
+                "INSERT INTO events(doc_id, comment_idx, action, actor_id, version_at, note, at, channel_id)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (doc.id, idx, "resolve" if resolving else "reopen", user_id, latest, note, now, channel_id),
             )
             return doc, updated
 

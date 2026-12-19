@@ -40,14 +40,18 @@ class FakeBoltApp:
 
 def test_build_app_registers_thin_listeners(tmp_path, monkeypatch):
     monkeypatch.setattr(app_mod, "App", FakeBoltApp)
-    cfg = load_config({"SLACK_BOT_TOKEN": "xoxb-1", "SLACK_APP_TOKEN": "xapp-1", "HW_DATA_DIR": str(tmp_path / "d")})
+    cfg = load_config({"SLACK_BOT_TOKEN": "xoxb-1", "SLACK_APP_TOKEN": "xapp-1", "HW_DATA_DIR": str(tmp_path / "d"),
+                      "HW_ADMIN_USERS": "UADMIN"})
     bolt = app_mod.build_app(cfg, token_verification_enabled=False)
     assert bolt.token == "xoxb-1" and set(bolt.commands) == {"/hw"} and set(bolt.events) == {"message"}
 
     order, sent = [], []
-    bolt.commands["/hw"](ack=lambda: order.append("ack"), command={"text": "help", "user_id": "U1", "channel_id": "C1"},
-                         respond=lambda **kw: (order.append("respond"), sent.append(kw)), client=None)
-    assert order == ["ack", "respond"] and "Homework bot" in sent[0]["text"]  # acked before doing any work
+    respond = lambda **kw: (order.append("respond"), sent.append(kw))  # noqa: E731
+    for text in ("enable", "help"):  # the configured administrator switches the bot on, then it answers
+        bolt.commands["/hw"](ack=lambda: order.append("ack"), command={"text": text, "user_id": "UADMIN", "channel_id": "C1"},
+                             respond=respond, client=None)
+    assert order == ["ack", "respond", "ack", "respond"] and "enabled" in sent[0]["text"]  # acked before doing any work
+    assert "Homework bot" in sent[1]["text"]
     bolt.events["message"](event={"user": "U1"}, client=None)  # malformed event: ignored, no exception
     bolt.errors[0](RuntimeError("boom"), {})  # error hook only logs
 

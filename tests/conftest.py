@@ -209,15 +209,26 @@ def respond() -> Recorder:
 
 
 # ---- shared handler-level test environment (used by test_handlers.py and test_interactions.py) ----
-class Env:
-    """Handlers wired to a real Service, a fake Slack and an in-memory file server."""
+ADMIN = "UADMIN"
+# The channels the handler tests work in; the bot is switched on in them by default (see tests/test_channel_enable.py).
+# "CX" is deliberately left out: it is a channel where nobody ever enabled the bot.
+ENABLED_CHANNELS = ("C1", "C2", "C9", "CA", "CB", "CC", "CZ")
 
-    def __init__(self, service, slack, tmp_path):
+
+class Env:
+    """Handlers wired to a real Service, a fake Slack and an in-memory file server.
+
+    The bot is enabled in ``ENABLED_CHANNELS``; ``ADMIN`` is the only administrator.
+    """
+
+    def __init__(self, service, slack, tmp_path, enabled=ENABLED_CHANNELS):
         self.service, self.slack, self.tmp_path = service, slack, tmp_path
+        for channel in enabled:
+            service.enable_channel(channel, ADMIN)
         self.downloads: dict[str, bytes] = {}
         transport = httpx.MockTransport(self._serve)
         fetcher = SlackFileFetcher(slack, "xoxb-t", service.blobs, service.blobs.max_bytes, httpx.Client(transport=transport))
-        self.h = Handlers(service, fetcher)
+        self.h = Handlers(service, fetcher, frozenset({ADMIN}))
 
     def _serve(self, request):
         key = request.url.path.rsplit("/", 1)[-1]

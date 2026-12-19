@@ -23,7 +23,7 @@ private channels, DMs and group DMs (to see uploads).
 ## 2. Run with Docker (recommended)
 
 ```bash
-cp .env.example .env          # put SLACK_BOT_TOKEN and SLACK_APP_TOKEN in it; never commit this file
+cp .env.example .env          # put SLACK_BOT_TOKEN, SLACK_APP_TOKEN and HW_ADMIN_USERS in it; never commit this file
 mkdir -p data                 # the persistent data folder
 docker compose up -d --build
 docker compose logs -f
@@ -74,12 +74,59 @@ write access to the folder. On Docker Desktop (macOS/Windows) it reports that `c
   a version without its file. Half-written temporary files are removed at the next start-up, and Docker restarts
   the bot automatically (`restart: unless-stopped`).
 
+### Administrators: who may switch the bot on in a channel
+
+The bot does **nothing** in a channel until an administrator has enabled it there. Anyone can invite the bot
+(Slack cannot restrict that), but it stays silent: uploads are ignored and every `/hw` command is answered
+privately with "This bot is not enabled in this channel. Please ask an administrator to turn it on."
+
+1. Collect the Slack **member IDs** of the administrators. In Slack open the person's profile, click the `⋮` menu and
+   choose **Copy member ID** (it looks like `U0123ABCDEF`). Names are not supported on purpose: looking names up
+   would need an extra Slack permission, and IDs never change.
+2. Put them in `.env`, separated by commas or spaces, and restart (`docker compose up -d`):
+
+   ```
+   HW_ADMIN_USERS=U0123ABCDEF,U0456GHIJKL
+   ```
+
+   An ID that is not of that form stops the bot at start-up with a clear message.
+3. In every channel where the bot should work, an administrator sends `/hw enable`. The bot announces it in the
+   channel. `/hw disable` switches it off again; **nothing is deleted** (documents, versions and comments stay), and
+   `/hw enable` brings everything back. Both commands are for administrators only and are deliberately not listed in
+   `/hw help`: a non-administrator who types one gets the private answer "Only an administrator can do that." In a
+   channel where the bot is off, only an administrator is told that `/hw enable` exists.
+
+The switch is stored in the database (table `channels`), so it survives restarts and is part of every backup.
+
+**No administrator configured = fail closed.** With an empty `HW_ADMIN_USERS` nobody can enable a new channel.
+Channels that already work keep working. `hwbot --check` prints a `WARNING` line, the bot logs the same warning at
+start-up, and each command refused for that reason is logged as well (users only see the generic text).
+
 ### Updating
 
 ```bash
 git pull                       # or copy the new code over
 docker compose up -d --build   # rebuilds and replaces the container; ./data is untouched
 ```
+
+**Database upgrades are automatic.** When a new release changes the database layout (for example, storing the
+channel on every row, so that channels are isolated), the bot upgrades the file the first time it starts:
+
+1. it writes a verified copy of the old database to `data/backups/pre-migration-v<N>-<date>-<time>.sqlite3`
+   (`N` is the first schema version it has to create: `v1` for a database from the first release, `v2` for one that
+   is only missing the channel switch; not touched by the 14-copy rotation; delete it yourself once you are happy);
+2. it upgrades the database in a single transaction (everything or nothing);
+3. if anything fails, the database is left exactly as it was, the reason is logged
+   (`docker compose logs hwbot`) and the bot does not start. To go back, restore that copy as shown above and
+   start the previous release.
+
+**Upgrading to the release with the channel switch (schema v2).** Every channel that already has documents is
+switched on automatically (recorded as enabled by `migration`), so nothing stops working. New channels need
+`/hw enable` from an administrator, so set `HW_ADMIN_USERS` in `.env` *before* you restart. A very old database
+(schema v0) is upgraded straight to v2 in the same start, with a single safety copy.
+
+After the first start, run `docker compose run --rm hwbot --verify` once. Starting an older release on an
+upgraded database is not supported; restore a backup instead.
 
 ### Migrating from the older named-volume setup
 
@@ -149,6 +196,7 @@ Environment variables (in `.env` for Docker):
 | Variable | Default | Meaning |
 |---|---|---|
 | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | — (required) | The two Slack tokens |
+| `HW_ADMIN_USERS` | empty (nobody) | Slack member IDs (comma or space separated) of the administrators who may run `/hw enable` / `/hw disable` |
 | `HW_DATA_HOST_DIR` | `./data` | Docker only: host folder that is mounted as `/data` |
 | `HW_DATA_DIR` | `./data` (`/data` in Docker) | Directory of the database and files |
 | `HW_MAX_UPLOAD_MB` | 25 | Largest accepted file |

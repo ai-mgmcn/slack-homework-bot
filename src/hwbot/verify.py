@@ -43,5 +43,22 @@ def run_verify(cfg: Config, out: Callable[[str], None] = print) -> int:
         if digest.hexdigest() != sha or path.stat().st_size != size:
             out(f"DAMAGED {name} v{version}: stored file {sha[:12]}… does not match its checksum")
             problems += 1
+    problems += _check_channels(db, out)
     out(f"ok      {len(rows)} stored version(s) checked" if not problems else f"{problems} problem(s) found")
     return 1 if problems else 0
+
+
+def _check_channels(db: Database, out: Callable[[str], None]) -> int:
+    """Every version, comment and event must carry the same channel as its document (channel isolation)."""
+    problems = 0
+    with db.connect() as conn:
+        for table in ("versions", "comments", "events"):
+            n = conn.execute(
+                f"SELECT COUNT(*) FROM {table} t JOIN documents d ON d.id = t.doc_id WHERE t.channel_id <> d.channel_id"
+            ).fetchone()[0]
+            if n:
+                out(f"FAILED  {n} row(s) in {table} belong to a different channel than their document")
+                problems += 1
+    if not problems:
+        out("ok      every row belongs to the channel of its document")
+    return problems

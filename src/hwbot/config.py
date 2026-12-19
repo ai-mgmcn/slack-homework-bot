@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,10 @@ _SOFFICE_CANDIDATES = (
     "libreoffice",
     "/Applications/LibreOffice.app/Contents/MacOS/soffice",
 )
+
+
+NO_ADMINS_WARNING = "no administrators configured: the bot cannot be enabled in new channels"
+_MEMBER_ID_RE = re.compile(r"^[UW][A-Z0-9]{2,}$")
 
 
 class ConfigError(Exception):
@@ -51,6 +56,18 @@ def _int(env: Mapping[str, str], key: str, default: int, lo: int, hi: int) -> in
     return value
 
 
+def _member_ids(env: Mapping[str, str], key: str) -> frozenset[str]:
+    """Slack member IDs separated by commas and/or spaces (names would need an extra Slack permission, so only IDs)."""
+    found = set()
+    for token in re.split(r"[,\s]+", env.get(key, "")):
+        if not token:
+            continue
+        if not _MEMBER_ID_RE.match(token):
+            raise ConfigError(f"{key} must list Slack member IDs such as U0123ABCDEF (copy one from a profile), got {token!r}")
+        found.add(token)
+    return frozenset(found)
+
+
 @dataclass(frozen=True)
 class Config:
     slack_bot_token: str
@@ -66,6 +83,7 @@ class Config:
     chrome_no_sandbox: bool
     backup_keep: int = 14
     backup_interval_hours: int = 24
+    admin_users: frozenset[str] = frozenset()  # who may switch the bot on or off in a channel (Slack member IDs)
 
     @property
     def db_path(self) -> Path:
@@ -107,4 +125,5 @@ def load_config(env: Mapping[str, str] | None = None, *, require_tokens: bool = 
         chrome_no_sandbox=env.get("HW_CHROME_NO_SANDBOX", "").strip() == "1",
         backup_keep=_int(env, "HW_BACKUP_KEEP", 14, 0, 365),
         backup_interval_hours=_int(env, "HW_BACKUP_INTERVAL_HOURS", 24, 1, 720),
+        admin_users=_member_ids(env, "HW_ADMIN_USERS"),
     )
