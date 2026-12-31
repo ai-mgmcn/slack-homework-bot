@@ -171,7 +171,8 @@ class Handlers:
                 if not mine or self.service.is_known_slack_file(channel, file_id):
                     return  # Slack redelivered the event; already handled (or being handled right now)
                 result = self.interactions.submit_file(channel, user, name, file_id)
-                call_with_blocks(client.chat_postMessage, messages.submit_ok(result), channel=channel, thread_ts=ts)
+                reply_ts = event.get("thread_ts") or ts
+                call_with_blocks(client.chat_postMessage, messages.submit_ok(result), channel=channel, thread_ts=reply_ts)
 
         self._guard(run, fail, f"message user={user} channel={channel}")
 

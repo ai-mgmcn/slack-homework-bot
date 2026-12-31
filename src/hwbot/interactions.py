@@ -308,7 +308,10 @@ class Interactions:
             try:
                 result = self.submit_file(channel, ref.uploader, name, ref.file_id)
             except Exception:
-                self._show_picker(client, channel, ts, Ref(ref.file_id, ref.uploader))  # let the user try again
+                try:
+                    self._show_picker(client, channel, ts, Ref(ref.file_id, ref.uploader))  # let the user try again
+                except Exception:  # noqa: BLE001 - preserve the original error
+                    pass
                 raise
             self._update(client, channel, ts, messages.submit_ok(result))
 

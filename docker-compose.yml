@@ -8,6 +8,11 @@
 services:
   # One-shot helper: makes ./data writable for the unprivileged user the bot runs as, then exits.
   data-init:
+    build:
+      context: .
+      target: runtime
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.13-slim}
     image: hwbot:latest
     user: "0:0"
     # Fix ownership on Linux hosts. Docker Desktop (macOS/Windows) maps file

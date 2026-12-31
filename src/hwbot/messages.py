@@ -265,7 +265,8 @@ def comment_history(detail: DocDetail, events: dict[int, list[Event]], only_reso
         status = "🔸 Open" if c.is_open else f"✅ Resolved in v{c.resolved_in_version}"
         note = EMPTY if c.is_open else (_last_note(events.get(c.idx, [])) or EMPTY)
         rows.append([f"#{c.idx}", c.text, f"v{c.created_in_version}", User(c.author_id), status, resolver, note])
-    reopened_ = [f"#{i}" for i, evs in sorted(events.items()) if any(e.action == "reopen" for e in evs)]
+    shown = {c.idx for c in detail.comments}
+    reopened_ = [f"#{i}" for i, evs in sorted(events.items()) if i in shown and any(e.action == "reopen" for e in evs)]
     foot = f"↻ Reopened at least once: {', '.join(reopened_)}" if reopened_ else ""
     if only_resolved:
         head = [f"✅ {detail.doc.name}  ·  *{len(detail.comments)} resolved*"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import zipfile
+import zlib
 from pathlib import Path
 
 from lxml import etree
@@ -14,6 +15,7 @@ MAX_ENTRIES = 5_000
 MAX_TOTAL_UNCOMPRESSED = 200 * 1024 * 1024
 MAX_ENTRY_UNCOMPRESSED = 100 * 1024 * 1024
 MAX_RATIO = 100  # per entry, uncompressed / compressed
+_READ_CHUNK = 64 * 1024
 
 ZIP_MAGIC = b"PK\x03\x04"
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -49,8 +51,8 @@ def check_ole_header(path: Path) -> None:
 def check_zip(path: Path) -> frozenset[str]:
     """Validate zip structure/size and return the set of member names.
 
-    Rejects zip bombs (huge or highly compressed entries), absurd entry counts and
-    corrupt archives.
+    Measures actual decompressed byte counts rather than trusting central-directory headers,
+    so spoofed zip bombs are caught alongside oversized entries and corrupt archives.
     """
     try:
         with zipfile.ZipFile(path) as zf:
@@ -59,15 +61,28 @@ def check_zip(path: Path) -> frozenset[str]:
                 raise InvalidFile("The file structure is abnormal (too many internal entries).")
             total = 0
             for info in infos:
-                total += info.file_size
-                if info.file_size > MAX_ENTRY_UNCOMPRESSED or total > MAX_TOTAL_UNCOMPRESSED:
+                if info.file_size > MAX_ENTRY_UNCOMPRESSED or total + info.file_size > MAX_TOTAL_UNCOMPRESSED:
                     raise InvalidFile("The file is too large once uncompressed and was rejected.")
                 if info.compress_size and info.file_size / info.compress_size > MAX_RATIO and info.file_size > 1_000_000:
                     raise InvalidFile("The file has an abnormal compression ratio and was rejected.")
+                if info.is_dir():
+                    continue
+                actual = 0
+                with zf.open(info) as fh:
+                    while True:
+                        chunk = fh.read(_READ_CHUNK)
+                        if not chunk:
+                            break
+                        actual += len(chunk)
+                        total += len(chunk)
+                        if actual > MAX_ENTRY_UNCOMPRESSED or total > MAX_TOTAL_UNCOMPRESSED:
+                            raise InvalidFile("The file is too large once uncompressed and was rejected.")
+                        if info.compress_size and actual / info.compress_size > MAX_RATIO and actual > 1_000_000:
+                            raise InvalidFile("The file has an abnormal compression ratio and was rejected.")
             return frozenset(info.filename for info in infos)
     except zipfile.BadZipFile as exc:
         raise InvalidFile("The file is corrupted or is not a valid Office file.") from exc
-    except (OSError, EOFError, NotImplementedError, RuntimeError) as exc:
+    except (OSError, EOFError, NotImplementedError, RuntimeError, zlib.error) as exc:
         # encrypted members, unsupported compression, truncated reads ...
         raise InvalidFile("The file cannot be read (it may be encrypted or corrupted).") from exc
 

@@ -93,11 +93,14 @@ class TestRunTool:
         assert exc.value.message.startswith("PDF rendering failed")  # not "Pdf rendering"
         assert tools._sentence("") == "" and tools._sentence("libreoffice conversion") == "Libreoffice conversion"
 
-    def test_private_env_moves_every_user_dir(self, tmp_path):
+    def test_private_env_moves_every_user_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-secret")
+        monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-secret")
         env = tools.private_env(tmp_path / "home")
         assert env["HOME"] == str(tmp_path / "home")
         assert all(env[k].startswith(str(tmp_path / "home")) for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"))
-        assert env["PATH"] == os.environ["PATH"]  # everything else is preserved
+        assert env["PATH"] == os.environ["PATH"]
+        assert "SLACK_BOT_TOKEN" not in env and "SLACK_APP_TOKEN" not in env
 
     def test_env_is_passed_to_the_child(self, tmp_path):
         out = tmp_path / "seen"
@@ -235,7 +238,7 @@ class TestChrome:
         chrome, _ = self.fake(tmp_path, body, no_sandbox=True)
         chrome.render("x")
         args = argfile.read_text()
-        assert "--disable-javascript" in args and "--no-sandbox" in args and "MAP * ~NOTFOUND" in args
+        assert "--no-sandbox" in args and "MAP * ~NOTFOUND" in args
         assert "--use-mock-keychain" in args and "--password-store=basic" in args  # no keychain prompts
         assert f"HOME={tmp_path / 'scratch'}" in args and "pdf-" in args  # private, per-render home
         chrome2, _ = self.fake(tmp_path, body, no_sandbox=False)

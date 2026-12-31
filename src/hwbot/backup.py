@@ -38,7 +38,8 @@ def make_backup(db: Database, directory: Path, keep: int, now: datetime | None =
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d-%H%M%S")
     dest = directory / f"{PREFIX}{stamp}{SUFFIX}"
     db.backup_to(dest)
-    check = Database(dest)  # opens the copy and runs its schema script: proves it is a usable database
+    check = Database.__new__(Database)  # verify without mutating the backup into WAL mode
+    check.path = dest
     if check.integrity_check():
         dest.unlink(missing_ok=True)
         log.error("the new backup failed verification and was discarded")

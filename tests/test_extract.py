@@ -227,6 +227,20 @@ class TestDocx:
         d.save(str(p))
         assert texts(docx_mod.extract_docx(p)) == ["head", "text inside a content control"]
 
+
+
+    def test_nested_table_is_not_duplicated(self, tmp_path):
+        p = make_docx(tmp_path / "nested.docx", [("p", "intro")])
+        d = Document(str(p))
+        outer = d.add_table(rows=1, cols=1)
+        cell = outer.cell(0, 0)
+        cell.text = "outer cell"
+        inner = cell.add_table(rows=1, cols=1)
+        inner.cell(0, 0).text = "inner cell"
+        d.save(str(p))
+        out = texts(docx_mod.extract_docx(p))
+        assert out == ["intro", "outer cell", "inner cell"]
+
     def test_title_style_and_localized_heading(self, tmp_path):
         p = make_docx(tmp_path / "h.docx", [("p", "a"), ("p", "b")])
         d = Document(str(p))

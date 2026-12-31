@@ -98,6 +98,41 @@ def _paragraph_kind(p: Any) -> str:
     return "para"
 
 
+def _walk_table(tbl: Any, blocks: list[Block], ctx: _Ctx, depth: int) -> None:
+    if depth > _MAX_DEPTH:
+        return
+    for row in tbl.findall(_TR):
+        cells = []
+        nested: list[Any] = []
+        for cell in row.findall(_TC):
+            cell_parts: list[str] = []
+            for el in cell:
+                if el.tag == _P:
+                    t = _paragraph_text(el, ctx)
+                    if t:
+                        cell_parts.append(t)
+                elif el.tag == _TBL:
+                    nested.append(el)
+                elif el.tag == _SDT:
+                    content = el.find(_SDT_CONTENT)
+                    if content is not None:
+                        for sub in content:
+                            if sub.tag == _P:
+                                t = _paragraph_text(sub, ctx)
+                                if t:
+                                    cell_parts.append(t)
+                            elif sub.tag == _TBL:
+                                nested.append(sub)
+            cells.append(" / ".join(cell_parts))
+        line = " │ ".join(cells)
+        if line.replace("│", "").replace("/", "").strip():
+            ctx.budget.add(line)
+            blocks.append(Block("table_row", line))
+        # Emit nested tables after their enclosing row without duplicating text.
+        for sub_tbl in nested:
+            _walk_table(sub_tbl, blocks, ctx, depth + 1)
+
+
 def _walk_body(parent: Any, blocks: list[Block], ctx: _Ctx, depth: int = 0) -> None:
     if depth > _MAX_DEPTH:
         return
@@ -109,15 +144,7 @@ def _walk_body(parent: Any, blocks: list[Block], ctx: _Ctx, depth: int = 0) -> N
                 ctx.budget.add(text)
                 blocks.append(Block(_paragraph_kind(child), text))
         elif tag == _TBL:
-            for row in child.iter(_TR):
-                cells = []
-                for cell in row.findall(_TC):
-                    cell_parts = [t for t in (_paragraph_text(p, ctx) for p in cell.iter(_P)) if t]
-                    cells.append(" / ".join(cell_parts))
-                line = " │ ".join(cells)
-                if line.replace("│", "").replace("/", "").strip():
-                    ctx.budget.add(line)
-                    blocks.append(Block("table_row", line))
+            _walk_table(child, blocks, ctx, depth + 1)
         elif tag == _SDT:
             content = child.find(_SDT_CONTENT)
             if content is not None:

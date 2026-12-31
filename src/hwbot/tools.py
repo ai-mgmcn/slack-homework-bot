@@ -21,16 +21,21 @@ from .errors import ToolError
 MAX_PDF_BYTES = 80 * 1024 * 1024
 log = logging.getLogger("hwbot.tools")
 
+_SAFE_ENV_KEYS = (
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE", "TERM", "TZ", "TMPDIR",
+    "FONTCONFIG_FILE", "FONTCONFIG_PATH", "LD_LIBRARY_PATH", "SAL_USE_VCLPLUGIN",
+    "USER", "LOGNAME", "SYSTEMROOT",
+)
+
 
 def private_env(home: Path) -> dict[str, str]:
-    """The current environment, but with every per-user write location moved under ``home``.
+    """A minimal environment for untrusted document renderers, with user dirs under ``home``.
 
-    Chromium and LibreOffice write config/cache/crash data under ``$HOME``/XDG dirs. Pointing them
-    at the job's private scratch directory keeps the writes disposable, works on a read-only root
-    filesystem (Chromium's crash handler aborts when it has nowhere to write), and stops one job
-    from seeing another's state.
+    Only safe runtime variables are copied from the parent process so secrets such as
+    ``SLACK_BOT_TOKEN`` and ``SLACK_APP_TOKEN`` are never exposed to LibreOffice, Chromium, or
+    pdftoppm. Per-user config/cache/data directories point at the disposable scratch directory.
     """
-    env = dict(os.environ)
+    env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
     env.update(
         HOME=str(home),
         XDG_CONFIG_HOME=str(home / ".config"),
@@ -173,19 +178,20 @@ class Pdftoppm:
             [self.binary, "-png", "-scale-to-x", str(width_px), "-scale-to-y", "-1", "-l", str(max_pages), str(pdf), str(prefix)],
             self.timeout,
             "thumbnail rendering",
+            env=private_env(out_dir),
         )
         return sorted(out_dir.glob("page-*.png"))
 
 
 def _pdf_complete(path: Path) -> bool:
-    """True once ``path`` is a finished PDF (ends with the ``%%EOF`` marker)."""
+    """True once ``path`` is a finished PDF (tail ends with the ``%%EOF`` marker)."""
     try:
         size = path.stat().st_size
         if size < 64:
             return False
         with open(path, "rb") as fh:
             fh.seek(max(0, size - 1024))
-            return b"%%EOF" in fh.read()
+            return fh.read().rstrip().endswith(b"%%EOF")
     except OSError:
         return False
 
@@ -205,13 +211,17 @@ class ChromePdf:
         work = Path(tempfile.mkdtemp(prefix="pdf-", dir=self.scratch_root))
         try:
             src, out = work / "report.html", work / "report.pdf"
-            src.write_text(html, encoding="utf-8")
+            csp = '<meta http-equiv="Content-Security-Policy" content="script-src \'none\';">'
+            if "<head>" in html:
+                safe_html = html.replace("<head>", "<head>" + csp, 1)
+            else:
+                safe_html = csp + html
+            src.write_text(safe_html, encoding="utf-8")
             cmd = [
                 self.binary,
                 "--headless=new",
                 "--disable-gpu",
                 "--disable-dev-shm-usage",  # Docker's /dev/shm is only 64 MB; use /tmp instead
-                "--disable-javascript",
                 "--disable-extensions",
                 "--no-first-run",
                 # Never touch the OS keychain / password store (macOS would pop up an access prompt).
